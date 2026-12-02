@@ -119,9 +119,7 @@ pub(crate) struct Dead {
     pub(crate) after: u64,
     /// The reader timeline value to pass before the memory goes (`reader_reserved` at `bury`).
     pub(crate) reader_after: u64,
-    pub(crate) fd: i32,
-    pub(crate) buffer: vk::Buffer,
-    pub(crate) memory: vk::DeviceMemory,
+    pub(crate) raw: crate::RawChunk,
 }
 
 /// Sends the flushes a mapping operation prepared when it returns (`Memory::send_after`).
@@ -515,13 +513,13 @@ impl Memory {
 
     /// Frees a chunk's Vulkan objects once the GPU is past everything queued so far (its unbinds,
     /// and the reader's work submitted before them).
-    pub(crate) unsafe fn bury(&self, st: &mut State, fd: i32, buffer: vk::Buffer, memory: vk::DeviceMemory) {
+    pub(crate) unsafe fn bury(&self, st: &mut State, raw: crate::RawChunk) {
         // The flush that carries the unbinds queued so far (sent by the next `send`).
         self.prepare(st, true);
         let o = self.order();
         let after = o.taken.load(Ordering::Acquire);
         let reader_after = o.reader_reserved.load(Ordering::Acquire);
-        st.graveyard.push(Dead { after, reader_after, fd, buffer, memory });
+        st.graveyard.push(Dead { after, reader_after, raw });
     }
 
     /// Frees the buried chunks whose flush ran and whose reader work is done (`reader_reserve`).
@@ -534,16 +532,13 @@ impl Memory {
         let read = if reader == 0 { u64::MAX } else {
             unsafe { self.device.get_semaphore_counter_value(<vk::Semaphore as vk::Handle>::from_raw(reader)) }.unwrap_or(0)
         };
-        st.graveyard.retain(|d| {
-            if d.after > done || d.reader_after > read { return true; }
-            unsafe {
-                libc::close(d.fd);
-                self.device.destroy_buffer(d.buffer, None);
-                self.device.free_memory(d.memory, None);
-            }
-            bindlog::line(format_args!("chunk freed mem={:#x}", vk::Handle::as_raw(d.memory)));
-            false
-        });
+        let (dead, kept) = std::mem::take(&mut st.graveyard).into_iter().partition(|d| d.after <= done && d.reader_after <= read);
+        st.graveyard = kept;
+        for d in dead {
+            bindlog::line(format_args!("chunk freed mem={:#x}", vk::Handle::as_raw(d.raw.memory)));
+            // SAFETY: the GPU is past the chunk's unbinds and the reader's work, and the graveyard was the last to name it.
+            unsafe { self.free_raw_chunk(d.raw) };
+        }
     }
 
     /// Chunks whose memory is kept for the GPU (`bury`), not freed yet (tests, diagnostics).
@@ -557,11 +552,8 @@ impl Memory {
     /// the state this `Order` was made with.
     pub(crate) unsafe fn reap_all(&self, st: &mut State) {
         for d in st.graveyard.drain(..) {
-            // SAFETY: `d.fd` was returned by `memfd_create` and is not used by another owner here.
-            unsafe { libc::close(d.fd) };
-            // SAFETY: both handles were made by `self.device` and the device is idle per contract.
-            unsafe { self.device.destroy_buffer(d.buffer, None) };
-            unsafe { self.device.free_memory(d.memory, None) };
+            // SAFETY: the device is idle per contract and the graveyard was the last to name the chunk.
+            unsafe { self.free_raw_chunk(d.raw) };
         }
     }
 }

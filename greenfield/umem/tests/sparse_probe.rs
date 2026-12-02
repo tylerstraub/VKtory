@@ -5,8 +5,6 @@ use common::*;
 use std::time::Instant;
 use umem::*;
 
-const BIAS: u64 = 0xffff_a000_0000_0000;
-
 fn sparse_buffer(h: &Harness, size: u64, want: u64) -> std::result::Result<(vk::Buffer, u64), String> {
     let d = h.mem.device();
     let mut bcap = vk::BufferOpaqueCaptureAddressCreateInfo::default().opaque_capture_address(want);
@@ -41,6 +39,7 @@ fn bind(h: &Harness, buf: vk::Buffer, at: u64, mem: vk::DeviceMemory, moff: u64,
 #[test]
 fn sparse_window_aliases_title_pages() {
     let h = harness(small_cfg());
+    let bias = h.mem.bias_request();
     let props = unsafe { h.mem.instance().get_physical_device_properties(h.mem.physical_device()) };
     println!("  sparse_address_space_size {:#x}", props.limits.sparse_address_space_size);
     unsafe {
@@ -48,7 +47,7 @@ fn sparse_window_aliases_title_pages() {
         let mut p2 = vk::PhysicalDeviceProperties2::default().push_next(&mut p11);
         h.mem.instance().get_physical_device_properties2(h.mem.physical_device(), &mut p2);
         println!("  maxBufferSize {:#x}", p11.max_buffer_size);
-        for (want, size) in [(BIAS + 0x10_0000_0000u64, 64 * MIB), (BIAS + 0x10_0000_0000, 4 * GIB), (BIAS + 0x20_0000_0000, 64 * GIB), (BIAS + 0x40_0000_0000, 1024 * GIB), (BIAS + 0x3_0000_0000, GIB)] {
+        for (want, size) in [(bias + 0x10_0000_0000u64, 64 * MIB), (bias + 0x10_0000_0000, 4 * GIB), (bias + 0x20_0000_0000, 64 * GIB), (bias + 0x40_0000_0000, 1024 * GIB), (bias + 0x3_0000_0000, GIB)] {
             match sparse_buffer(&h, size, want) {
                 Ok((b, da)) => { println!("  sparse buffer {} MiB want {want:#x} -> {da:#x} {}", size >> 20, if da == want { "EXACT" } else { "DIFFERENT" }); h.mem.device().destroy_buffer(b, None); }
                 Err(e) => println!("  {e} (want {want:#x})"),
@@ -62,8 +61,8 @@ fn sparse_window_aliases_title_pages() {
         let req = h.mem.device().get_buffer_memory_requirements({
             let (b, _) = sparse_buffer(&h, MIB, 0).unwrap(); b });
         println!("  sparse buffer alignment {} KiB, memory_type_bits {:#x}, block memory_offset {:#x}", req.alignment >> 10, req.memory_type_bits, ext.memory_offset);
-        let t1 = BIAS + 0x10_0000_0000u64;
-        let t2 = BIAS + 0x20_0000_0000u64;
+        let t1 = bias + 0x10_0000_0000u64;
+        let t2 = bias + 0x20_0000_0000u64;
         let (s1, a1) = sparse_buffer(&h, GIB, t1).unwrap();
         let (s2, a2) = sparse_buffer(&h, GIB, t2).unwrap();
         println!("  windows at {a1:#x} and {a2:#x}");

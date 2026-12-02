@@ -129,7 +129,7 @@ impl Memory {
     pub fn commit_prot(&self, kind: Kind, addr: usize, len: u64, prot: Prot) -> Result<Block> {
         let _send = self.send_after(); // binds this prepared go out after the lock (binds.rs `send`)
         let requested = kind;
-        let kind = self.cfg.force_kind.unwrap_or(kind);
+        let kind = self.placed(self.cfg.force_kind.unwrap_or(kind));
         Self::check_range(addr, len)?;
         let end = addr + len as usize;
         let st = self.lock_state();
@@ -379,6 +379,7 @@ impl Memory {
         if size == 0 || chunk_size == 0 || !chunk_size.is_multiple_of(PAGE) || chunk_size > self.max_bo || !size.is_multiple_of(chunk_size) {
             return Err(Error::Invalid("pool size must be a multiple of a 4 KiB-aligned chunk size <= max_bo"));
         }
+        let kind = self.placed(kind);
         let mut st = self.lock_state();
         let block = st.next_block;
         st.next_block += 1;
@@ -429,7 +430,7 @@ impl Memory {
             let mut st = self.wait_for(st, |st| st.range_free(at, at + len as usize));
             let held = crate::span!("held pool_view");
             let Some(p) = st.pools.get(&pool.0) else { break Err(Error::UnknownBlock) };
-            let (size, cs, block, kind) = (p.size, p.chunk_size, p.block, want.unwrap_or(p.kind));
+            let (size, cs, block, kind) = (p.size, p.chunk_size, p.block, self.placed(want.unwrap_or(p.kind)));
             if !offset.is_multiple_of(PAGE) || offset.checked_add(len).is_none_or(|e| e > size) {
                 break Err(Error::Invalid("pool view outside pool / unaligned offset"));
             }
